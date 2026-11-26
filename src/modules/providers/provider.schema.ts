@@ -16,12 +16,18 @@ const nicNumber = z
 
 // In multipart forms a single value arrives as a string and several as an array.
 // Normalize to an array so one or many category ids both validate.
-const categoryIds = z
-  .preprocess(
-    (value) => (value === undefined ? undefined : Array.isArray(value) ? value : [value]),
-    z.array(z.uuid()).min(1).max(10),
-  )
-  .transform((ids) => [...new Set(ids)]);
+// In multipart forms a single value arrives as a string and several as an array.
+// Normalize to an array so one or many ids both validate.
+const idArray = (min: number, max: number) =>
+  z
+    .preprocess(
+      (value) => (value === undefined ? undefined : Array.isArray(value) ? value : [value]),
+      z.array(z.uuid()).min(min).max(max),
+    )
+    .transform((ids) => [...new Set(ids)]);
+
+const categoryIds = idArray(1, 10);
+const serviceTypeIds = idArray(1, 15);
 
 // Text fields of the "become a provider" form. NIC images arrive as files
 // (handled by multer), not here.
@@ -34,6 +40,7 @@ export const createProviderProfileSchema = z.object({
   serviceCoverage,
   nicNumber,
   categoryIds,
+  serviceTypeIds,
 });
 
 export type CreateProviderProfileInput = z.infer<typeof createProviderProfileSchema>;
@@ -48,6 +55,7 @@ export const updateProviderProfileSchema = z
     location: location.optional(),
     serviceCoverage: serviceCoverage.optional(),
     categoryIds: categoryIds.optional(),
+    serviceTypeIds: serviceTypeIds.optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update",
@@ -68,4 +76,5 @@ export const geminiSuggestionSchema = z.object({
   specialization: z.string().trim().max(60).optional().default(""),
   skills: z.array(z.string().trim().min(1).max(40)).optional().default([]),
   categorySlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
+  serviceTypeSlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
 });

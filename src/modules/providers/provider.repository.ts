@@ -1,5 +1,8 @@
 import { prisma } from "../../database/client.ts";
-import { categorySummarySelect } from "../service-categories/service-category.repository.ts";
+import {
+  categorySummarySelect,
+  serviceTypeSummarySelect,
+} from "../service-categories/service-category.repository.ts";
 
 // Fields returned to the provider about their own profile. NIC data is NOT here.
 const profileSelect = {
@@ -19,10 +22,23 @@ const profileSelect = {
     select: { category: { select: categorySummarySelect } },
     orderBy: { category: { name: "asc" } },
   },
+  serviceTypes: {
+    select: { serviceType: { select: serviceTypeSummarySelect } },
+    orderBy: { serviceType: { name: "asc" } },
+  },
 } as const;
 
 export function findProfileByUserId(userId: string) {
   return prisma.providerProfile.findUnique({ where: { userId }, select: profileSelect });
+}
+
+// The category ids a provider already has (used when validating a partial update).
+export async function getProviderCategoryIds(userId: string): Promise<string[]> {
+  const rows = await prisma.providerProfileCategory.findMany({
+    where: { providerProfile: { userId } },
+    select: { categoryId: true },
+  });
+  return rows.map((row) => row.categoryId);
 }
 
 type CreateProfileData = {
@@ -33,15 +49,17 @@ type CreateProfileData = {
   location: string;
   serviceCoverage: "ISLAND_WIDE" | "NEARBY";
   categoryIds: string[];
+  serviceTypeIds: string[];
   nicNumber: string;
   nicFrontImagePath: string;
   nicBackImagePath: string;
 };
 
-// Creates the profile, its NIC verification record and category links, and
-// switches the user into provider mode — all in one atomic write.
+// Creates the profile, its NIC verification, category and service-type links,
+// and switches the user into provider mode — all in one atomic write.
 export async function createProfileForUser(userId: string, data: CreateProfileData) {
-  const { categoryIds, nicNumber, nicFrontImagePath, nicBackImagePath, ...fields } = data;
+  const { categoryIds, serviceTypeIds, nicNumber, nicFrontImagePath, nicBackImagePath, ...fields } =
+    data;
 
   const user = await prisma.user.update({
     where: { id: userId },
@@ -51,6 +69,7 @@ export async function createProfileForUser(userId: string, data: CreateProfileDa
         create: {
           ...fields,
           categories: { create: categoryIds.map((categoryId) => ({ categoryId })) },
+          serviceTypes: { create: serviceTypeIds.map((serviceTypeId) => ({ serviceTypeId })) },
           verification: {
             create: { nicNumber, nicFrontImagePath, nicBackImagePath },
           },
@@ -71,20 +90,27 @@ type UpdateProfileData = {
   location?: string | undefined;
   serviceCoverage?: "ISLAND_WIDE" | "NEARBY" | undefined;
   categoryIds?: string[] | undefined;
+  serviceTypeIds?: string[] | undefined;
 };
 
 export function updateProfileByUserId(userId: string, data: UpdateProfileData) {
-  const { categoryIds, ...fields } = data;
+  const { categoryIds, serviceTypeIds, ...fields } = data;
 
   return prisma.providerProfile.update({
     where: { userId },
     data: {
       ...fields,
-      // Replace the whole category list when one is sent.
+      // Replace the whole list when one is sent.
       ...(categoryIds && {
         categories: {
           deleteMany: {},
           create: categoryIds.map((categoryId) => ({ categoryId })),
+        },
+      }),
+      ...(serviceTypeIds && {
+        serviceTypes: {
+          deleteMany: {},
+          create: serviceTypeIds.map((serviceTypeId) => ({ serviceTypeId })),
         },
       }),
     },

@@ -11,6 +11,8 @@ const envSchema = z.object({
   JWT_EXPIRES_IN: z.string().default("15m"),
   // Optional: AI profile suggestions are disabled (503) when this is absent.
   GEMINI_API_KEY: z.string().min(1).optional(),
+  // Overridable so retired models can be swapped without a code change.
+  GEMINI_MODEL: z.string().min(1).default("gemini-flash-lite-latest"),
 });
 
 const parsed = envSchema.safeParse(process.env);

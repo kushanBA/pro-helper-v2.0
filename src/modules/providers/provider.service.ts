@@ -5,12 +5,14 @@ import { imageExtension } from "../../common/middleware/upload.middleware.ts";
 import { generateJson } from "../../common/ai/gemini.ts";
 import {
   countActiveCategoriesByIds,
+  findServiceTypesByIds,
   listActiveCategories,
 } from "../service-categories/service-category.repository.ts";
 import { getActiveUser } from "../users/user.service.ts";
 import {
   createProfileForUser,
   findProfileByUserId,
+  getProviderCategoryIds,
   updateProfileByUserId,
 } from "./provider.repository.ts";
 import { geminiSuggestionSchema } from "./provider.schema.ts";
@@ -22,18 +24,40 @@ export type NicImages = { front: Express.Multer.File; back: Express.Multer.File 
 
 type ProfileRecord = NonNullable<Awaited<ReturnType<typeof findProfileByUserId>>>;
 
-// Flatten the join table: categories: [{ category: {...} }] -> categories: [{...}]
+// Flatten the join tables: [{ category: {...} }] -> [{...}]
 function toProfileResponse(profile: ProfileRecord) {
-  return { ...profile, categories: profile.categories.map((entry) => entry.category) };
+  return {
+    ...profile,
+    categories: profile.categories.map((entry) => entry.category),
+    serviceTypes: profile.serviceTypes.map((entry) => entry.serviceType),
+  };
 }
 
 const invalidCategoriesError = () =>
   new AppError(400, "One or more service categories are invalid or inactive");
 
+const invalidServiceTypesError = () =>
+  new AppError(400, "One or more service types are invalid or do not belong to a selected category");
+
 async function assertCategoriesActive(categoryIds: string[]): Promise<void> {
   const activeCount = await countActiveCategoriesByIds(categoryIds);
   if (activeCount !== categoryIds.length) {
     throw invalidCategoriesError();
+  }
+}
+
+// Tags must be active AND belong to one of the selected categories.
+async function assertServiceTypesValid(
+  serviceTypeIds: string[],
+  categoryIds: string[],
+): Promise<void> {
+  const found = await findServiceTypesByIds(serviceTypeIds);
+  if (found.length !== serviceTypeIds.length) {
+    throw invalidServiceTypesError(); // some inactive or non-existent
+  }
+  const allowedCategories = new Set(categoryIds);
+  if (found.some((tag) => !allowedCategories.has(tag.categoryId))) {
+    throw invalidServiceTypesError(); // belongs to a category not selected
   }
 }
 
@@ -49,6 +73,7 @@ export async function createMyProfile(
   }
 
   await assertCategoriesActive(input.categoryIds);
+  await assertServiceTypesValid(input.serviceTypeIds, input.categoryIds);
 
   // Save NIC images first; only their paths go into the database.
   const nicFrontImagePath = await fileStorage.save(
@@ -71,6 +96,7 @@ export async function createMyProfile(
       location: input.location,
       serviceCoverage: input.serviceCoverage,
       categoryIds: input.categoryIds,
+      serviceTypeIds: input.serviceTypeIds,
       nicNumber: input.nicNumber,
       nicFrontImagePath,
       nicBackImagePath,
@@ -98,12 +124,20 @@ export async function suggestFromDescription(description: string) {
   const prompt = [
     "You categorize home-service providers in Sri Lanka.",
     "Read the provider's description and respond with JSON ONLY, shaped exactly as:",
-    '{"specialization": string, "skills": string[], "categorySlugs": string[]}',
+    '{"specialization": string, "skills": string[], "categorySlugs": string[], "serviceTypeSlugs": string[]}',
     "- specialization: a short 2-4 word label of their main trade.",
     `- skills: up to ${MAX_SKILLS} short skill tags.`,
-    "- categorySlugs: pick ONLY from this exact list (use the slug, left side):",
-    categories.map((c) => `    ${c.slug}: ${c.name}`).join("\n"),
-    "Do not invent categories. Use [] if none fit.",
+    "- categorySlugs: pick ONLY from the category slugs below.",
+    "- serviceTypeSlugs: pick ONLY from the service-type slugs listed under the chosen categories.",
+    "Categories and their service types (use the slug on the left):",
+    categories
+      .map(
+        (c) =>
+          `  ${c.slug}: ${c.name}\n` +
+          c.serviceTypes.map((t) => `      ${t.slug}: ${t.name}`).join("\n"),
+      )
+      .join("\n"),
+    "Do not invent slugs. Use [] if none fit.",
     "",
     `Description: """${description}"""`,
   ].join("\n");
@@ -113,7 +147,7 @@ export async function suggestFromDescription(description: string) {
   const parsed = geminiSuggestionSchema.safeParse(raw);
   if (!parsed.success) {
     // Unexpected shape from the model: return nothing rather than failing.
-    return { specialization: "", skills: [], suggestedCategories: [] };
+    return { specialization: "", skills: [], suggestedCategories: [], suggestedServiceTypes: [] };
   }
 
   // Dedupe skills (case-insensitive) and cap the count.
@@ -127,13 +161,24 @@ export async function suggestFromDescription(description: string) {
     if (skills.length >= MAX_SKILLS) break;
   }
 
-  // Keep only slugs that are real, active categories; map to full records.
-  const suggestedSlugs = new Set(parsed.data.categorySlugs);
+  // Keep only slugs that are real and active; map to full records.
+  const suggestedCategorySlugs = new Set(parsed.data.categorySlugs);
   const suggestedCategories = categories
-    .filter((c) => suggestedSlugs.has(c.slug))
+    .filter((c) => suggestedCategorySlugs.has(c.slug))
     .map((c) => ({ id: c.id, name: c.name, slug: c.slug }));
 
-  return { specialization: parsed.data.specialization, skills, suggestedCategories };
+  const suggestedTypeSlugs = new Set(parsed.data.serviceTypeSlugs);
+  const suggestedServiceTypes = categories
+    .flatMap((c) => c.serviceTypes)
+    .filter((t) => suggestedTypeSlugs.has(t.slug))
+    .map((t) => ({ id: t.id, name: t.name, slug: t.slug }));
+
+  return {
+    specialization: parsed.data.specialization,
+    skills,
+    suggestedCategories,
+    suggestedServiceTypes,
+  };
 }
 
 export async function getMyProfile(userId: string) {
@@ -155,6 +200,12 @@ export async function updateMyProfile(userId: string, input: UpdateProviderProfi
     await assertCategoriesActive(input.categoryIds);
   }
 
+  if (input.serviceTypeIds) {
+    // Validate tags against the categories being set, or the existing ones.
+    const categoryIds = input.categoryIds ?? (await getProviderCategoryIds(userId));
+    await assertServiceTypesValid(input.serviceTypeIds, categoryIds);
+  }
+
   try {
     return toProfileResponse(
       await updateProfileByUserId(userId, {
@@ -165,6 +216,7 @@ export async function updateMyProfile(userId: string, input: UpdateProviderProfi
         location: input.location,
         serviceCoverage: input.serviceCoverage,
         categoryIds: input.categoryIds,
+        serviceTypeIds: input.serviceTypeIds,
       }),
     );
   } catch (err) {

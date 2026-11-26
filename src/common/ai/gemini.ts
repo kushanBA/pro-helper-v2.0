@@ -1,29 +1,27 @@
 import { env } from "../../config/env.ts";
 import { AppError } from "../errors/app-error.ts";
 
-const MODEL = "gemini-2.5-flash";
-const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
-const TIMEOUT_MS = 12_000;
+const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL}:generateContent`;
+const TIMEOUT_MS = 10_000;
+const MAX_ATTEMPTS = 3;
+const RETRY_STATUSES = new Set([429, 500, 503]); // rate-limited / transient / overloaded
 
 // Minimal shape of the parts of the Gemini response we read.
 type GeminiResponse = {
   candidates?: { content?: { parts?: { text?: string }[] } }[];
 };
 
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function isAiConfigured(): boolean {
   return Boolean(env.GEMINI_API_KEY);
 }
 
-// Sends the prompt to Gemini in JSON mode and returns the parsed JSON value.
-// The caller is responsible for validating the shape of what comes back.
-export async function generateJson(prompt: string): Promise<unknown> {
-  if (!env.GEMINI_API_KEY) {
-    throw new AppError(503, "AI suggestions are not configured");
-  }
-
+// One request attempt. Returns the parsed JSON, or null if the failure is
+// worth retrying (overloaded / timeout / transient network error).
+async function attempt(prompt: string): Promise<{ ok: true; value: unknown } | { ok: false }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
   try {
     const response = await fetch(`${ENDPOINT}?key=${env.GEMINI_API_KEY}`, {
       method: "POST",
@@ -36,21 +34,34 @@ export async function generateJson(prompt: string): Promise<unknown> {
     });
 
     if (!response.ok) {
-      throw new AppError(502, "AI service returned an error");
+      if (RETRY_STATUSES.has(response.status)) return { ok: false }; // retryable
+      throw new AppError(502, "AI service returned an error"); // e.g. 400/403: don't retry
     }
 
     const data = (await response.json()) as GeminiResponse;
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof text !== "string") {
-      throw new AppError(502, "AI service returned no result");
-    }
-
-    return JSON.parse(text);
+    if (typeof text !== "string") throw new AppError(502, "AI service returned no result");
+    return { ok: true, value: JSON.parse(text) };
   } catch (err) {
     if (err instanceof AppError) throw err;
-    // Timeout, network error, or invalid JSON from the model.
-    throw new AppError(502, "Could not get AI suggestions, please try again");
+    return { ok: false }; // timeout / network / bad JSON: retryable
   } finally {
     clearTimeout(timeout);
   }
+}
+
+// Sends the prompt to Gemini in JSON mode and returns the parsed JSON value.
+// Retries transient "busy" errors. Caller validates the shape of the result.
+export async function generateJson(prompt: string): Promise<unknown> {
+  if (!env.GEMINI_API_KEY) {
+    throw new AppError(503, "AI suggestions are not configured");
+  }
+
+  for (let i = 1; i <= MAX_ATTEMPTS; i++) {
+    const result = await attempt(prompt);
+    if (result.ok) return result.value;
+    if (i < MAX_ATTEMPTS) await delay(400 * i); // brief backoff before retrying
+  }
+
+  throw new AppError(502, "AI service is busy, please try again");
 }

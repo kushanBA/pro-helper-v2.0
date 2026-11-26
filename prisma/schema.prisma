@@ -78,8 +78,26 @@ model ServiceCategory {
   createdAt   DateTime                  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt   DateTime                  @updatedAt @map("updated_at") @db.Timestamptz
   providers   ProviderProfileCategory[]
+  serviceTypes ServiceType[]
 
   @@map("service_categories")
+}
+
+// Fine-grained tags under a category (admin-managed). Both provider profiles
+// and customer jobs map to these so the two can be compared when matching.
+model ServiceType {
+  id         String                       @id @default(uuid()) @db.Uuid
+  categoryId String                       @map("category_id") @db.Uuid
+  name       String
+  slug       String                       @unique
+  isActive   Boolean                      @default(true) @map("is_active")
+  createdAt  DateTime                     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime                     @updatedAt @map("updated_at") @db.Timestamptz
+  category   ServiceCategory              @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  providers  ProviderProfileServiceType[]
+
+  @@index([categoryId])
+  @@map("service_types")
 }
 
 model ProviderProfile {
@@ -98,10 +116,24 @@ model ProviderProfile {
   updatedAt          DateTime                  @updatedAt @map("updated_at") @db.Timestamptz
   user               User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
   categories         ProviderProfileCategory[]
+  serviceTypes       ProviderProfileServiceType[]
   verification       ProviderVerification?
   workSamples        ProviderWorkSample[]
 
   @@map("provider_profiles")
+}
+
+// Links a provider to the specific service-type tags they handle.
+model ProviderProfileServiceType {
+  providerProfileId String          @map("provider_profile_id") @db.Uuid
+  serviceTypeId     String          @map("service_type_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  providerProfile   ProviderProfile @relation(fields: [providerProfileId], references: [id], onDelete: Cascade)
+  serviceType       ServiceType     @relation(fields: [serviceTypeId], references: [id], onDelete: Restrict)
+
+  @@id([providerProfileId, serviceTypeId])
+  @@index([serviceTypeId])
+  @@map("provider_profile_service_types")
 }
 
 // Sensitive KYC data kept in its own table so access can be locked down and
