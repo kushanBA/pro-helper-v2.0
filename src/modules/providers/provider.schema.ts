@@ -6,6 +6,27 @@ const yearsOfExperience = z.coerce.number().int().min(0).max(60);
 const hourlyRate = z.coerce.number().int().positive().max(1_000_000); // whole rupees, no decimals
 const location = z.string().trim().min(2).max(100);
 const serviceCoverage = z.enum(["ISLAND_WIDE", "NEARBY"]);
+const specialization = z.string().trim().max(60); // AI-suggested, provider-editable
+
+// Up to 8 skills; multipart sends one value as a string and several as an array,
+// so normalize to an array, then dedupe case-insensitively and keep order.
+const MAX_SKILLS = 8;
+const skills = z
+  .preprocess(
+    (value) => (value === undefined ? undefined : Array.isArray(value) ? value : [value]),
+    z.array(z.string().trim().min(1).max(40)).max(MAX_SKILLS),
+  )
+  .transform((list) => {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const skill of list) {
+      const key = skill.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(skill);
+    }
+    return unique;
+  });
 
 // Sri Lankan NIC: old format (9 digits + V/X) or new format (12 digits).
 const nicNumber = z
@@ -41,6 +62,9 @@ export const createProviderProfileSchema = z.object({
   nicNumber,
   categoryIds,
   serviceTypeIds,
+  // AI-suggested, edited by the provider before submitting.
+  specialization: specialization.optional(),
+  skills: skills.optional(),
 });
 
 export type CreateProviderProfileInput = z.infer<typeof createProviderProfileSchema>;
@@ -56,6 +80,8 @@ export const updateProviderProfileSchema = z
     serviceCoverage: serviceCoverage.optional(),
     categoryIds: categoryIds.optional(),
     serviceTypeIds: serviceTypeIds.optional(),
+    specialization: specialization.optional(),
+    skills: skills.optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update",
@@ -63,9 +89,13 @@ export const updateProviderProfileSchema = z
 
 export type UpdateProviderProfileInput = z.infer<typeof updateProviderProfileSchema>;
 
-// Request to the AI helper: just the description text.
+// Request to the AI helper: the draft profile details (JSON, not multipart).
+// bio is the main text; the rest give the AI more context to work from.
 export const suggestionRequestSchema = z.object({
-  description: z.string().trim().min(20).max(1000),
+  businessName: businessName.optional(),
+  bio,
+  yearsOfExperience: yearsOfExperience.optional(),
+  categoryIds: z.array(z.uuid()).min(1).max(10).optional(),
 });
 
 export type SuggestionRequestInput = z.infer<typeof suggestionRequestSchema>;

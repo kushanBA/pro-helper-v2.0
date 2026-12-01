@@ -31,7 +31,7 @@ export async function suggestProfile(
   req: Request<{}, {}, SuggestionRequestInput>,
   res: Response,
 ): Promise<void> {
-  const suggestions = await providerService.suggestFromDescription(req.body.description);
+  const suggestions = await providerService.suggestFromProfile(req.body);
   res.status(200).json({ success: true, data: suggestions });
 }
 

@@ -48,6 +48,8 @@ type CreateProfileData = {
   hourlyRate: number;
   location: string;
   serviceCoverage: "ISLAND_WIDE" | "NEARBY";
+  specialization?: string | undefined;
+  skills?: string[] | undefined;
   categoryIds: string[];
   serviceTypeIds: string[];
   nicNumber: string;
@@ -89,6 +91,8 @@ type UpdateProfileData = {
   hourlyRate?: number | undefined;
   location?: string | undefined;
   serviceCoverage?: "ISLAND_WIDE" | "NEARBY" | undefined;
+  specialization?: string | undefined;
+  skills?: string[] | undefined;
   categoryIds?: string[] | undefined;
   serviceTypeIds?: string[] | undefined;
 };

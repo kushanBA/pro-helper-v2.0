@@ -16,7 +16,11 @@ import {
   updateProfileByUserId,
 } from "./provider.repository.ts";
 import { geminiSuggestionSchema } from "./provider.schema.ts";
-import type { CreateProviderProfileInput, UpdateProviderProfileInput } from "./provider.schema.ts";
+import type {
+  CreateProviderProfileInput,
+  SuggestionRequestInput,
+  UpdateProviderProfileInput,
+} from "./provider.schema.ts";
 
 const MAX_SKILLS = 8;
 
@@ -95,6 +99,8 @@ export async function createMyProfile(
       hourlyRate: input.hourlyRate,
       location: input.location,
       serviceCoverage: input.serviceCoverage,
+      specialization: input.specialization,
+      skills: input.skills,
       categoryIds: input.categoryIds,
       serviceTypeIds: input.serviceTypeIds,
       nicNumber: input.nicNumber,
@@ -116,17 +122,23 @@ export async function createMyProfile(
   }
 }
 
-// Suggests specialization, skills and categories from the free-text description.
-// Only SUGGESTS — the user edits/confirms, and the real validation is the submit.
-export async function suggestFromDescription(description: string) {
+// Suggests specialization, skills and service types from the provider's whole
+// draft profile. Only SUGGESTS — the provider edits/confirms, and the real
+// validation happens at submit.
+export async function suggestFromProfile(input: SuggestionRequestInput) {
   const categories = await listActiveCategories();
+
+  // Names of the categories the provider selected, to focus the AI.
+  const selectedCategoryNames = input.categoryIds
+    ? categories.filter((c) => input.categoryIds?.includes(c.id)).map((c) => c.name)
+    : [];
 
   const prompt = [
     "You categorize home-service providers in Sri Lanka.",
-    "Read the provider's description and respond with JSON ONLY, shaped exactly as:",
+    "Read the provider's profile below and respond with JSON ONLY, shaped exactly as:",
     '{"specialization": string, "skills": string[], "categorySlugs": string[], "serviceTypeSlugs": string[]}',
     "- specialization: a short 2-4 word label of their main trade.",
-    `- skills: up to ${MAX_SKILLS} short skill tags.`,
+    `- skills: up to ${MAX_SKILLS} short skill tags, in your own words, most important first.`,
     "- categorySlugs: pick ONLY from the category slugs below.",
     "- serviceTypeSlugs: pick ONLY from the service-type slugs listed under the chosen categories.",
     "Categories and their service types (use the slug on the left):",
@@ -139,7 +151,11 @@ export async function suggestFromDescription(description: string) {
       .join("\n"),
     "Do not invent slugs. Use [] if none fit.",
     "",
-    `Description: """${description}"""`,
+    "Provider profile:",
+    `  business name: ${input.businessName ?? "(none)"}`,
+    `  years of experience: ${input.yearsOfExperience ?? "(unknown)"}`,
+    `  selected categories: ${selectedCategoryNames.join(", ") || "(none)"}`,
+    `  description: """${input.bio}"""`,
   ].join("\n");
 
   const raw = await generateJson(prompt);
@@ -215,6 +231,8 @@ export async function updateMyProfile(userId: string, input: UpdateProviderProfi
         hourlyRate: input.hourlyRate,
         location: input.location,
         serviceCoverage: input.serviceCoverage,
+        specialization: input.specialization,
+        skills: input.skills,
         categoryIds: input.categoryIds,
         serviceTypeIds: input.serviceTypeIds,
       }),
