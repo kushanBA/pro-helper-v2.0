@@ -14,7 +14,6 @@ const profileSelect = {
   location: true,
   serviceCoverage: true,
   specialization: true,
-  skills: true,
   verificationStatus: true,
   createdAt: true,
   updatedAt: true,
@@ -25,6 +24,10 @@ const profileSelect = {
   serviceTypes: {
     select: { serviceType: { select: serviceTypeSummarySelect } },
     orderBy: { serviceType: { name: "asc" } },
+  },
+  skills: {
+    select: { skill: { select: { id: true, name: true } } },
+    orderBy: { createdAt: "asc" }, // insertion order = AI's priority order
   },
 } as const;
 
@@ -41,6 +44,9 @@ export async function getProviderCategoryIds(userId: string): Promise<string[]> 
   return rows.map((row) => row.categoryId);
 }
 
+// A catalog-ready skill row: name, normalized slug, and the category it maps to.
+type SkillRow = { name: string; slug: string; categoryId: string };
+
 type CreateProfileData = {
   businessName?: string | undefined;
   bio: string;
@@ -49,7 +55,7 @@ type CreateProfileData = {
   location: string;
   serviceCoverage: "ISLAND_WIDE" | "NEARBY";
   specialization?: string | undefined;
-  skills?: string[] | undefined;
+  skills?: SkillRow[] | undefined;
   categoryIds: string[];
   serviceTypeIds: string[];
   nicNumber: string;
@@ -57,10 +63,23 @@ type CreateProfileData = {
   nicBackImagePath: string;
 };
 
-// Creates the profile, its NIC verification, category and service-type links,
+// connectOrCreate links each skill, reusing a catalog row if the same
+// (category, normalized name) already exists, otherwise creating it.
+function skillLinksCreate(skills: SkillRow[] | undefined) {
+  return (skills ?? []).map((s) => ({
+    skill: {
+      connectOrCreate: {
+        where: { categoryId_slug: { categoryId: s.categoryId, slug: s.slug } },
+        create: { categoryId: s.categoryId, name: s.name, slug: s.slug },
+      },
+    },
+  }));
+}
+
+// Creates the profile, its NIC verification, category/service-type/skill links,
 // and switches the user into provider mode — all in one atomic write.
 export async function createProfileForUser(userId: string, data: CreateProfileData) {
-  const { categoryIds, serviceTypeIds, nicNumber, nicFrontImagePath, nicBackImagePath, ...fields } =
+  const { categoryIds, serviceTypeIds, skills, nicNumber, nicFrontImagePath, nicBackImagePath, ...fields } =
     data;
 
   const user = await prisma.user.update({
@@ -72,6 +91,7 @@ export async function createProfileForUser(userId: string, data: CreateProfileDa
           ...fields,
           categories: { create: categoryIds.map((categoryId) => ({ categoryId })) },
           serviceTypes: { create: serviceTypeIds.map((serviceTypeId) => ({ serviceTypeId })) },
+          skills: { create: skillLinksCreate(skills) },
           verification: {
             create: { nicNumber, nicFrontImagePath, nicBackImagePath },
           },
@@ -92,7 +112,6 @@ type UpdateProfileData = {
   location?: string | undefined;
   serviceCoverage?: "ISLAND_WIDE" | "NEARBY" | undefined;
   specialization?: string | undefined;
-  skills?: string[] | undefined;
   categoryIds?: string[] | undefined;
   serviceTypeIds?: string[] | undefined;
 };

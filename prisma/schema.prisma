@@ -79,6 +79,7 @@ model ServiceCategory {
   updatedAt   DateTime                  @updatedAt @map("updated_at") @db.Timestamptz
   providers   ProviderProfileCategory[]
   serviceTypes ServiceType[]
+  skills       Skill[]
 
   @@map("service_categories")
 }
@@ -110,17 +111,47 @@ model ProviderProfile {
   location           String // base location
   hourlyRate         Int                       @map("hourly_rate") // whole rupees, no decimals
   specialization     String? // AI-suggested, editable
-  skills             String[] // AI-suggested, editable
   verificationStatus VerificationStatus        @default(PENDING) @map("verification_status")
   createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime                  @updatedAt @map("updated_at") @db.Timestamptz
   user               User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
   categories         ProviderProfileCategory[]
   serviceTypes       ProviderProfileServiceType[]
+  skills             ProviderProfileSkill[]
   verification       ProviderVerification?
   workSamples        ProviderWorkSample[]
 
   @@map("provider_profiles")
+}
+
+// Shared catalog of skills, mirroring ServiceType. AI-generated and grows as
+// providers onboard. A skill name is unique within its category (normalized
+// into slug) so the same AI wording reuses one row instead of duplicating.
+model Skill {
+  id         String                 @id @default(uuid()) @db.Uuid
+  categoryId String                 @map("category_id") @db.Uuid
+  name       String
+  slug       String // normalized name, unique within the category
+  createdAt  DateTime               @default(now()) @map("created_at") @db.Timestamptz
+  category   ServiceCategory        @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  providers  ProviderProfileSkill[]
+
+  @@unique([categoryId, slug])
+  @@index([categoryId])
+  @@map("skills")
+}
+
+// Links a provider to the catalog skills the AI tagged them with.
+model ProviderProfileSkill {
+  providerProfileId String          @map("provider_profile_id") @db.Uuid
+  skillId           String          @map("skill_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  providerProfile   ProviderProfile @relation(fields: [providerProfileId], references: [id], onDelete: Cascade)
+  skill             Skill           @relation(fields: [skillId], references: [id], onDelete: Restrict)
+
+  @@id([providerProfileId, skillId])
+  @@index([skillId])
+  @@map("provider_profile_skills")
 }
 
 // Links a provider to the specific service-type tags they handle.

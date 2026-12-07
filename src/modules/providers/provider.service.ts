@@ -15,26 +15,91 @@ import {
   getProviderCategoryIds,
   updateProfileByUserId,
 } from "./provider.repository.ts";
-import { geminiSuggestionSchema } from "./provider.schema.ts";
+import { aiSkillsSchema, geminiSuggestionSchema } from "./provider.schema.ts";
 import type {
   CreateProviderProfileInput,
   SuggestionRequestInput,
   UpdateProviderProfileInput,
 } from "./provider.schema.ts";
 
-const MAX_SKILLS = 8;
+const MAX_SKILLS = 8; // stored per provider
+const MAX_DISPLAYED_SKILLS = 3; // shown on the profile
+
+// A catalog-ready skill: name plus its normalized slug and the category it maps to.
+export type ResolvedSkill = { name: string; slug: string; categoryId: string };
 
 export type NicImages = { front: Express.Multer.File; back: Express.Multer.File };
 
 type ProfileRecord = NonNullable<Awaited<ReturnType<typeof findProfileByUserId>>>;
 
-// Flatten the join tables: [{ category: {...} }] -> [{...}]
+// Normalize a skill name so the same wording reuses one catalog row per category.
+function slugifySkill(name: string): string {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+// Flatten the join tables: [{ category: {...} }] -> [{...}].
+// Skills are AI-written and not editable, so only the top few are shown.
 function toProfileResponse(profile: ProfileRecord) {
   return {
     ...profile,
     categories: profile.categories.map((entry) => entry.category),
     serviceTypes: profile.serviceTypes.map((entry) => entry.serviceType),
+    skills: profile.skills.slice(0, MAX_DISPLAYED_SKILLS).map((entry) => entry.skill),
   };
+}
+
+// Asks the AI for skill tags and resolves them to catalog-ready rows. Best-effort:
+// returns [] if the AI is unavailable or returns nothing usable, so a provider can
+// still finish onboarding when the AI is down.
+async function generateProfileSkills(
+  input: { businessName?: string | undefined; bio: string; yearsOfExperience?: number | undefined },
+  selectedCategories: { id: string; slug: string; name: string }[],
+): Promise<ResolvedSkill[]> {
+  if (selectedCategories.length === 0) return [];
+
+  const prompt = [
+    "You tag home-service providers in Sri Lanka with their skills.",
+    'Respond with JSON ONLY, shaped exactly as: {"skills": [{"skill": string, "categorySlug": string}]}',
+    `- Up to ${MAX_SKILLS} skills, in your own words, most important first.`,
+    "- categorySlug MUST be one of the provider's categories listed below.",
+    "Provider categories (use the slug on the left):",
+    selectedCategories.map((c) => `  ${c.slug}: ${c.name}`).join("\n"),
+    "",
+    "Provider profile:",
+    `  business name: ${input.businessName ?? "(none)"}`,
+    `  years of experience: ${input.yearsOfExperience ?? "(unknown)"}`,
+    `  description: """${input.bio}"""`,
+  ].join("\n");
+
+  let raw: unknown;
+  try {
+    raw = await generateJson(prompt);
+  } catch {
+    return []; // AI down/busy: skip skills rather than block onboarding
+  }
+
+  const parsed = aiSkillsSchema.safeParse(raw);
+  if (!parsed.success) return [];
+
+  const slugToCategoryId = new Map(selectedCategories.map((c) => [c.slug, c.id]));
+  const seen = new Set<string>();
+  const resolved: ResolvedSkill[] = [];
+  for (const entry of parsed.data.skills) {
+    const categoryId = slugToCategoryId.get(entry.categorySlug);
+    if (!categoryId) continue; // AI used a category the provider didn't select
+    const slug = slugifySkill(entry.skill);
+    if (!slug) continue;
+    const key = `${categoryId}:${slug}`;
+    if (seen.has(key)) continue; // dedupe within a category
+    seen.add(key);
+    resolved.push({ name: entry.skill, slug, categoryId });
+    if (resolved.length >= MAX_SKILLS) break;
+  }
+  return resolved;
 }
 
 const invalidCategoriesError = () =>
@@ -79,6 +144,21 @@ export async function createMyProfile(
   await assertCategoriesActive(input.categoryIds);
   await assertServiceTypesValid(input.serviceTypeIds, input.categoryIds);
 
+  // The AI writes skills on save, from the whole profile. Done before the DB
+  // write (not inside the transaction) and best-effort inside generateProfileSkills.
+  const activeCategories = await listActiveCategories();
+  const selectedCategories = activeCategories
+    .filter((c) => input.categoryIds.includes(c.id))
+    .map((c) => ({ id: c.id, slug: c.slug, name: c.name }));
+  const skills = await generateProfileSkills(
+    {
+      businessName: input.businessName,
+      bio: input.bio,
+      yearsOfExperience: input.yearsOfExperience,
+    },
+    selectedCategories,
+  );
+
   // Save NIC images first; only their paths go into the database.
   const nicFrontImagePath = await fileStorage.save(
     "nic",
@@ -100,7 +180,7 @@ export async function createMyProfile(
       location: input.location,
       serviceCoverage: input.serviceCoverage,
       specialization: input.specialization,
-      skills: input.skills,
+      skills,
       categoryIds: input.categoryIds,
       serviceTypeIds: input.serviceTypeIds,
       nicNumber: input.nicNumber,
@@ -122,9 +202,9 @@ export async function createMyProfile(
   }
 }
 
-// Suggests specialization, skills and service types from the provider's whole
-// draft profile. Only SUGGESTS — the provider edits/confirms, and the real
-// validation happens at submit.
+// Suggests specialization and service types from the provider's whole draft
+// profile, for the provider to edit/confirm. Skills are NOT suggested here —
+// the AI writes them to the skills table at save time (generateProfileSkills).
 export async function suggestFromProfile(input: SuggestionRequestInput) {
   const categories = await listActiveCategories();
 
@@ -136,9 +216,8 @@ export async function suggestFromProfile(input: SuggestionRequestInput) {
   const prompt = [
     "You categorize home-service providers in Sri Lanka.",
     "Read the provider's profile below and respond with JSON ONLY, shaped exactly as:",
-    '{"specialization": string, "skills": string[], "categorySlugs": string[], "serviceTypeSlugs": string[]}',
+    '{"specialization": string, "categorySlugs": string[], "serviceTypeSlugs": string[]}',
     "- specialization: a short 2-4 word label of their main trade.",
-    `- skills: up to ${MAX_SKILLS} short skill tags, in your own words, most important first.`,
     "- categorySlugs: pick ONLY from the category slugs below.",
     "- serviceTypeSlugs: pick ONLY from the service-type slugs listed under the chosen categories.",
     "Categories and their service types (use the slug on the left):",
@@ -163,18 +242,7 @@ export async function suggestFromProfile(input: SuggestionRequestInput) {
   const parsed = geminiSuggestionSchema.safeParse(raw);
   if (!parsed.success) {
     // Unexpected shape from the model: return nothing rather than failing.
-    return { specialization: "", skills: [], suggestedCategories: [], suggestedServiceTypes: [] };
-  }
-
-  // Dedupe skills (case-insensitive) and cap the count.
-  const seen = new Set<string>();
-  const skills: string[] = [];
-  for (const skill of parsed.data.skills) {
-    const key = skill.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    skills.push(skill);
-    if (skills.length >= MAX_SKILLS) break;
+    return { specialization: "", suggestedCategories: [], suggestedServiceTypes: [] };
   }
 
   // Keep only slugs that are real and active; map to full records.
@@ -191,7 +259,6 @@ export async function suggestFromProfile(input: SuggestionRequestInput) {
 
   return {
     specialization: parsed.data.specialization,
-    skills,
     suggestedCategories,
     suggestedServiceTypes,
   };
@@ -232,7 +299,6 @@ export async function updateMyProfile(userId: string, input: UpdateProviderProfi
         location: input.location,
         serviceCoverage: input.serviceCoverage,
         specialization: input.specialization,
-        skills: input.skills,
         categoryIds: input.categoryIds,
         serviceTypeIds: input.serviceTypeIds,
       }),

@@ -8,26 +8,6 @@ const location = z.string().trim().min(2).max(100);
 const serviceCoverage = z.enum(["ISLAND_WIDE", "NEARBY"]);
 const specialization = z.string().trim().max(60); // AI-suggested, provider-editable
 
-// Up to 8 skills; multipart sends one value as a string and several as an array,
-// so normalize to an array, then dedupe case-insensitively and keep order.
-const MAX_SKILLS = 8;
-const skills = z
-  .preprocess(
-    (value) => (value === undefined ? undefined : Array.isArray(value) ? value : [value]),
-    z.array(z.string().trim().min(1).max(40)).max(MAX_SKILLS),
-  )
-  .transform((list) => {
-    const seen = new Set<string>();
-    const unique: string[] = [];
-    for (const skill of list) {
-      const key = skill.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      unique.push(skill);
-    }
-    return unique;
-  });
-
 // Sri Lankan NIC: old format (9 digits + V/X) or new format (12 digits).
 const nicNumber = z
   .string()
@@ -63,8 +43,8 @@ export const createProviderProfileSchema = z.object({
   categoryIds,
   serviceTypeIds,
   // AI-suggested, edited by the provider before submitting.
+  // Skills are not here: the AI writes them to the skills table on save.
   specialization: specialization.optional(),
-  skills: skills.optional(),
 });
 
 export type CreateProviderProfileInput = z.infer<typeof createProviderProfileSchema>;
@@ -81,7 +61,6 @@ export const updateProviderProfileSchema = z
     categoryIds: categoryIds.optional(),
     serviceTypeIds: serviceTypeIds.optional(),
     specialization: specialization.optional(),
-    skills: skills.optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update",
@@ -102,9 +81,23 @@ export type SuggestionRequestInput = z.infer<typeof suggestionRequestSchema>;
 
 // Validates Gemini's (untrusted) JSON before we use it. Lenient defaults so a
 // partial response still yields something usable instead of throwing.
+// Skills are produced by a separate call at save time (aiSkillsSchema).
 export const geminiSuggestionSchema = z.object({
   specialization: z.string().trim().max(60).optional().default(""),
-  skills: z.array(z.string().trim().min(1).max(40)).optional().default([]),
   categorySlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
   serviceTypeSlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
+});
+
+// The AI's skills response, written to the skills table on save. Each skill is
+// paired with the category slug it belongs to so it maps to the right category.
+export const aiSkillsSchema = z.object({
+  skills: z
+    .array(
+      z.object({
+        skill: z.string().trim().min(1).max(40),
+        categorySlug: z.string().trim().min(1).max(60),
+      }),
+    )
+    .optional()
+    .default([]),
 });
