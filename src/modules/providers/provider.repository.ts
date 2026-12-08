@@ -112,12 +112,13 @@ type UpdateProfileData = {
   location?: string | undefined;
   serviceCoverage?: "ISLAND_WIDE" | "NEARBY" | undefined;
   specialization?: string | undefined;
+  skills?: SkillRow[] | undefined;
   categoryIds?: string[] | undefined;
   serviceTypeIds?: string[] | undefined;
 };
 
 export function updateProfileByUserId(userId: string, data: UpdateProfileData) {
-  const { categoryIds, serviceTypeIds, ...fields } = data;
+  const { categoryIds, serviceTypeIds, skills, ...fields } = data;
 
   return prisma.providerProfile.update({
     where: { userId },
@@ -134,6 +135,12 @@ export function updateProfileByUserId(userId: string, data: UpdateProfileData) {
         serviceTypes: {
           deleteMany: {},
           create: serviceTypeIds.map((serviceTypeId) => ({ serviceTypeId })),
+        },
+      }),
+      ...(skills && {
+        skills: {
+          deleteMany: {},
+          create: skillLinksCreate(skills),
         },
       }),
     },

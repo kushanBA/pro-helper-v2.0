@@ -103,8 +103,8 @@ async function main() {
     if (!category) continue;
     for (const tag of tags) {
       await prisma.serviceType.upsert({
-        where: { slug: tag.slug },
-        update: { name: tag.name, categoryId: category.id, isActive: true },
+        where: { categoryId_slug: { categoryId: category.id, slug: tag.slug } },
+        update: { name: tag.name, isActive: true },
         create: { name: tag.name, slug: tag.slug, categoryId: category.id },
       });
     }

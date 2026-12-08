@@ -36,3 +36,27 @@ export function findServiceTypesByIds(ids: string[]) {
     select: { id: true, categoryId: true, slug: true },
   });
 }
+
+// Resolves AI-invented service types to catalog rows: reuses the row if one
+// with the same (category, slug) exists, otherwise creates it (flagged AI-made).
+// Used when the AI had to invent close service types to reach the minimum shown.
+export async function resolveOrCreateServiceTypes(
+  items: { name: string; slug: string; categoryId: string }[],
+): Promise<{ id: string; name: string; slug: string }[]> {
+  const rows = [];
+  for (const item of items) {
+    const row = await prisma.serviceType.upsert({
+      where: { categoryId_slug: { categoryId: item.categoryId, slug: item.slug } },
+      update: {},
+      create: {
+        name: item.name,
+        slug: item.slug,
+        categoryId: item.categoryId,
+        isAiGenerated: true,
+      },
+      select: serviceTypeSummarySelect,
+    });
+    rows.push(row);
+  }
+  return rows;
+}

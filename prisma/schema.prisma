@@ -87,16 +87,18 @@ model ServiceCategory {
 // Fine-grained tags under a category (admin-managed). Both provider profiles
 // and customer jobs map to these so the two can be compared when matching.
 model ServiceType {
-  id         String                       @id @default(uuid()) @db.Uuid
-  categoryId String                       @map("category_id") @db.Uuid
-  name       String
-  slug       String                       @unique
-  isActive   Boolean                      @default(true) @map("is_active")
-  createdAt  DateTime                     @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt  DateTime                     @updatedAt @map("updated_at") @db.Timestamptz
-  category   ServiceCategory              @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  providers  ProviderProfileServiceType[]
+  id            String                       @id @default(uuid()) @db.Uuid
+  categoryId    String                       @map("category_id") @db.Uuid
+  name          String
+  slug          String // normalized name, unique within the category
+  isActive      Boolean                      @default(true) @map("is_active")
+  isAiGenerated Boolean                      @default(false) @map("is_ai_generated") // AI-invented, for admin review
+  createdAt     DateTime                     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime                     @updatedAt @map("updated_at") @db.Timestamptz
+  category      ServiceCategory              @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  providers     ProviderProfileServiceType[]
 
+  @@unique([categoryId, slug])
   @@index([categoryId])
   @@map("service_types")
 }

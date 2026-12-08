@@ -8,6 +8,26 @@ const location = z.string().trim().min(2).max(100);
 const serviceCoverage = z.enum(["ISLAND_WIDE", "NEARBY"]);
 const specialization = z.string().trim().max(60); // AI-suggested, provider-editable
 
+// Skill names the provider submits (AI-suggested, then edited). Multipart sends
+// one value as a string and several as an array, so normalize, dedupe, cap.
+const MAX_SKILLS = 8;
+const skills = z
+  .preprocess(
+    (value) => (value === undefined ? undefined : Array.isArray(value) ? value : [value]),
+    z.array(z.string().trim().min(1).max(40)).max(MAX_SKILLS),
+  )
+  .transform((list) => {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const skill of list) {
+      const key = skill.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(skill);
+    }
+    return unique;
+  });
+
 // Sri Lankan NIC: old format (9 digits + V/X) or new format (12 digits).
 const nicNumber = z
   .string()
@@ -41,10 +61,10 @@ export const createProviderProfileSchema = z.object({
   serviceCoverage,
   nicNumber,
   categoryIds,
-  serviceTypeIds,
-  // AI-suggested, edited by the provider before submitting.
-  // Skills are not here: the AI writes them to the skills table on save.
+  serviceTypeIds, // locked in the UI, but still sent so we can link them
+  // AI-suggested, then edited by the provider before submitting.
   specialization: specialization.optional(),
+  skills: skills.optional(),
 });
 
 export type CreateProviderProfileInput = z.infer<typeof createProviderProfileSchema>;
@@ -61,6 +81,7 @@ export const updateProviderProfileSchema = z
     categoryIds: categoryIds.optional(),
     serviceTypeIds: serviceTypeIds.optional(),
     specialization: specialization.optional(),
+    skills: skills.optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update",
@@ -81,20 +102,18 @@ export type SuggestionRequestInput = z.infer<typeof suggestionRequestSchema>;
 
 // Validates Gemini's (untrusted) JSON before we use it. Lenient defaults so a
 // partial response still yields something usable instead of throwing.
-// Skills are produced by a separate call at save time (aiSkillsSchema).
+//  - skills: short tags in the AI's words (editable by the provider).
+//  - serviceTypeSlugs: existing catalog slugs the AI matched.
+//  - newServiceTypes: close service types the AI invented when too few existed,
+//    each with the category it belongs to (created in the catalog on use).
 export const geminiSuggestionSchema = z.object({
   specialization: z.string().trim().max(60).optional().default(""),
-  categorySlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
+  skills: z.array(z.string().trim().min(1).max(40)).optional().default([]),
   serviceTypeSlugs: z.array(z.string().trim().min(1).max(60)).optional().default([]),
-});
-
-// The AI's skills response, written to the skills table on save. Each skill is
-// paired with the category slug it belongs to so it maps to the right category.
-export const aiSkillsSchema = z.object({
-  skills: z
+  newServiceTypes: z
     .array(
       z.object({
-        skill: z.string().trim().min(1).max(40),
+        name: z.string().trim().min(1).max(60),
         categorySlug: z.string().trim().min(1).max(60),
       }),
     )
