@@ -100,6 +100,33 @@ export const suggestionRequestSchema = z.object({
 
 export type SuggestionRequestInput = z.infer<typeof suggestionRequestSchema>;
 
+// What the customer fills in before pressing "search for service providers".
+// JSON, not multipart. proposedPay is the whole-job budget they offer: it is
+// context for the AI and shown on results, NOT a filter (provider rates are
+// hourly, so the two are not comparable).
+export const searchProvidersSchema = z.object({
+  categoryId: z.uuid(),
+  description: z.string().trim().min(10).max(1000),
+  location: location,
+  proposedPay: z.coerce.number().int().positive().max(100_000_000).optional(),
+});
+
+export type SearchProvidersInput = z.infer<typeof searchProvidersSchema>;
+
+// The AI's ranking of the shortlisted providers, best match first. Ids are
+// echoed back from the shortlist we sent; anything unknown is discarded.
+export const aiRankingSchema = z.object({
+  ranking: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(60),
+        reason: z.string().trim().max(200).optional().default(""),
+      }),
+    )
+    .optional()
+    .default([]),
+});
+
 // Validates Gemini's (untrusted) JSON before we use it. Lenient defaults so a
 // partial response still yields something usable instead of throwing.
 //  - skills: short tags in the AI's words (editable by the provider).

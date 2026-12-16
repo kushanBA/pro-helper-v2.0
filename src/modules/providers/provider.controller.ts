@@ -2,8 +2,10 @@ import type { Request, Response } from "express";
 import { AppError } from "../../common/errors/app-error.ts";
 import { getAuthUser } from "../../common/middleware/auth.middleware.ts";
 import * as providerService from "./provider.service.ts";
+import * as providerSearchService from "./provider.search.service.ts";
 import type {
   CreateProviderProfileInput,
+  SearchProvidersInput,
   SuggestionRequestInput,
   UpdateProviderProfileInput,
 } from "./provider.schema.ts";
@@ -33,6 +35,15 @@ export async function suggestProfile(
 ): Promise<void> {
   const suggestions = await providerService.suggestFromProfile(req.body);
   res.status(200).json({ success: true, data: suggestions });
+}
+
+// Customer-side: find providers for a described job. Nothing is saved.
+export async function searchProviders(
+  req: Request<{}, {}, SearchProvidersInput>,
+  res: Response,
+): Promise<void> {
+  const results = await providerSearchService.searchProviders(req.body);
+  res.status(200).json({ success: true, data: results });
 }
 
 export async function getMyProfile(req: Request, res: Response): Promise<void> {
