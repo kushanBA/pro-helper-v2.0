@@ -52,6 +52,17 @@ enum ServiceCoverage {
   NEARBY
 }
 
+// Lifecycle of a customer's quote request. SENT and VIEWED both count as
+// "pending", which is what blocks the customer sending a second request to
+// the same provider. DECLINED and QUOTED are both end states for this phase.
+enum QuoteRequestStatus {
+  SENT
+  VIEWED
+  ACCEPTED
+  DECLINED
+  QUOTED
+}
+
 model User {
   id              String           @id @default(uuid()) @db.Uuid
   email           String           @unique
@@ -65,6 +76,7 @@ model User {
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz
   updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz
   providerProfile ProviderProfile?
+  quoteRequests   QuoteRequest[] // quote requests this user sent as a customer
 
   @@map("users")
 }
@@ -80,6 +92,7 @@ model ServiceCategory {
   providers   ProviderProfileCategory[]
   serviceTypes ServiceType[]
   skills       Skill[]
+  quoteRequests QuoteRequest[]
 
   @@map("service_categories")
 }
@@ -122,6 +135,8 @@ model ProviderProfile {
   skills             ProviderProfileSkill[]
   verification       ProviderVerification?
   workSamples        ProviderWorkSample[]
+  quoteRequests      QuoteRequest[]
+  quotations         Quotation[]
 
   @@map("provider_profiles")
 }
@@ -209,4 +224,75 @@ model ProviderProfileCategory {
   @@id([providerProfileId, categoryId])
   @@index([categoryId])
   @@map("provider_profile_categories")
+}
+
+// A customer asking one provider to quote for a described job. The raw job
+// details are kept alongside the AI-drafted message the customer edited, so
+// the provider's quotation can later be drafted from the original wording.
+model QuoteRequest {
+  id                String             @id @default(uuid()) @db.Uuid
+  customerId        String             @map("customer_id") @db.Uuid
+  providerProfileId String             @map("provider_profile_id") @db.Uuid
+  categoryId        String             @map("category_id") @db.Uuid
+  description       String // the job description the customer typed
+  location          String
+  proposedPay       Int?               @map("proposed_pay") // whole rupees, optional
+  title             String // AI-drafted, customer-editable
+  message           String // AI-drafted, customer-editable
+  status            QuoteRequestStatus @default(SENT)
+  viewedAt          DateTime?          @map("viewed_at") @db.Timestamptz // set on the provider's first read
+  respondedAt       DateTime?          @map("responded_at") @db.Timestamptz // accept or decline time
+  declineReason     String?            @map("decline_reason")
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+  customer          User               @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  providerProfile   ProviderProfile    @relation(fields: [providerProfileId], references: [id], onDelete: Cascade)
+  category          ServiceCategory    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  quotation         Quotation?
+
+  @@index([providerProfileId, status])
+  @@index([customerId, createdAt])
+  @@map("quote_requests")
+}
+
+// The provider's priced reply to one request. Money is whole rupees, matching
+// ProviderProfile.hourlyRate. Totals are always recomputed from the items on
+// the server; the AI draft is only a starting point for the provider to edit.
+model Quotation {
+  id                String          @id @default(uuid()) @db.Uuid
+  quoteRequestId    String          @unique @map("quote_request_id") @db.Uuid
+  providerProfileId String          @map("provider_profile_id") @db.Uuid
+  scope             String // what the job covers
+  subtotal          Int // sum of the item line totals
+  taxAmount         Int?            @map("tax_amount") // optional: not every provider charges tax
+  total             Int // subtotal + taxAmount
+  validUntil        DateTime?       @map("valid_until") @db.Date
+  estimatedTimeline String?         @map("estimated_timeline")
+  paymentTerms      String?         @map("payment_terms")
+  notes             String?
+  sentAt            DateTime        @default(now()) @map("sent_at") @db.Timestamptz
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+  quoteRequest      QuoteRequest    @relation(fields: [quoteRequestId], references: [id], onDelete: Cascade)
+  providerProfile   ProviderProfile @relation(fields: [providerProfileId], references: [id], onDelete: Cascade)
+  items             QuotationItem[]
+
+  @@index([providerProfileId])
+  @@map("quotations")
+}
+
+// One priced line of a quotation, e.g. "Replace kitchen sink trap, 1 no".
+model QuotationItem {
+  id          String    @id @default(uuid()) @db.Uuid
+  quotationId String    @map("quotation_id") @db.Uuid
+  description String
+  quantity    Int
+  unit        String? // "hours", "nos", "day" - optional
+  unitPrice   Int       @map("unit_price") // whole rupees
+  lineTotal   Int       @map("line_total") // quantity * unitPrice
+  sortOrder   Int       @map("sort_order") // keeps the provider's ordering
+  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([quotationId])
+  @@map("quotation_items")
 }
