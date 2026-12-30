@@ -120,3 +120,43 @@ export const geminiSuggestionSchema = z.object({
     .optional()
     .default([]),
 });
+
+// ---- Customer-facing (public) provider endpoints ----
+
+// Query strings arrive as strings. An empty value ("?location=") counts as
+// "not sent", so it neither fails validation nor coerces to 0.
+const optionalQueryParam = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === "" ? undefined : value), schema.optional());
+
+// GET /providers/:id
+export const providerIdParamsSchema = z.object({
+  id: z.uuid("Invalid provider id"),
+});
+
+export type ProviderIdParams = z.infer<typeof providerIdParamsSchema>;
+
+// GET /providers/random?limit=10 (home screen)
+export const randomProvidersQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(20).default(10),
+});
+
+export type RandomProvidersQuery = z.infer<typeof randomProvidersQuerySchema>;
+
+// GET /providers?location=&categoryId=&minRate=&maxRate=&page=&limit=
+const rate = z.coerce.number().int().min(0).max(1_000_000);
+
+export const searchProvidersQuerySchema = z
+  .object({
+    location: optionalQueryParam(z.string().trim().min(1).max(100)),
+    categoryId: optionalQueryParam(z.uuid("Invalid category id")),
+    minRate: optionalQueryParam(rate),
+    maxRate: optionalQueryParam(rate),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .refine(
+    (q) => q.minRate === undefined || q.maxRate === undefined || q.minRate <= q.maxRate,
+    { message: "minRate cannot be greater than maxRate", path: ["minRate"] },
+  );
+
+export type SearchProvidersQuery = z.infer<typeof searchProvidersQuerySchema>;

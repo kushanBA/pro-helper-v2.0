@@ -65,6 +65,9 @@ Suggested UI labels: `ISLAND_WIDE` → "Island-wide", `NEARBY` → "Near my loca
 | P2 | POST | `/providers/me` | ✅ | **multipart** | Become a provider |
 | P3 | GET | `/providers/me` | ✅ | – | My provider profile |
 | P4 | PATCH | `/providers/me` | ✅ | JSON | Edit my provider profile |
+| B1 | GET | `/providers/random` | ✅ | – | Random providers for the customer home screen |
+| B2 | GET | `/providers` | ✅ | – | Browse providers with filters (location, category, hourly rate) |
+| B3 | GET | `/providers/:id` | ✅ | – | One provider's public profile |
 | U2 | PATCH | `/users/me/active-mode` | ✅ | JSON | Switch customer/provider mode |
 
 ---
@@ -294,6 +297,77 @@ Errors: `400` "Provide at least one field to update" · validation · invalid ca
 
 ---
 
+### Public provider profiles (customer side): B1–B3
+
+B1–B3 return a **public profile**. It is a smaller object than P3 and never includes NIC data, `userId`, email or mobile number.
+
+```json
+{
+  "id": "3895e121-…",
+  "providerName": "Kushan Bandara",
+  "businessName": "Kushan Plumbing",
+  "bio": "I fix pipelines and drainage systems …",
+  "specialization": "Residential Plumber",
+  "yearsOfExperience": 5,
+  "hourlyRate": 2000,
+  "location": "Colombo",
+  "serviceCoverage": "NEARBY",
+  "isVerified": true,
+  "categories":   [{ "id": "c3…", "name": "Plumbing", "slug": "plumbing" }],
+  "serviceTypes": [{ "id": "t1…", "name": "Pipe repair", "slug": "pipe_repair" }],
+  "skills":       [{ "id": "s1…", "name": "Leak detection" }]
+}
+```
+
+- `providerName` is the account name. Show `businessName` as the title when it is set, otherwise `providerName`.
+- `isVerified` is `true` only after an admin approves the NIC, so use it for a "Verified" badge. Unverified (pending) providers are listed too, because the approval flow is not built yet. Rejected providers and suspended accounts are never returned.
+- `skills` holds the top 3 only, as on P3.
+- B1 and B2 never include the logged-in user's own provider profile. B3 does return it, so a provider can preview how customers see them.
+
+### B1. Random providers (home screen): `GET /providers/random`
+
+| Query | Rules |
+|---|---|
+| `limit` | optional, int 1–20, default `10` |
+
+Response **200**: `data` is an array of public profiles in random order. Every call returns a new random set, and an empty array `[]` if there are no providers.
+
+Errors: `400` invalid `limit`.
+
+### B2. Browse with filters: `GET /providers`
+
+Every filter is optional. Filters combine with AND, and empty values (`?location=`) are ignored.
+
+| Query | Rules |
+|---|---|
+| `location` | 1–100 characters. Case-insensitive **partial** match: `colombo` finds "Colombo 05" |
+| `categoryId` | UUID from C1. Only providers in that category |
+| `minRate` | int 0–1,000,000. `hourlyRate >= minRate` |
+| `maxRate` | int 0–1,000,000. `hourlyRate <= maxRate`. Must be ≥ `minRate` |
+| `page` | int ≥ 1, default `1` |
+| `limit` | int 1–50, default `20` |
+
+Example: `GET /providers?location=colombo&categoryId=c3…&minRate=1000&maxRate=5000&page=1`
+
+Response **200**:
+```json
+{
+  "items": [ /* public profiles, newest first */ ],
+  "pagination": { "page": 1, "limit": 20, "total": 42, "totalPages": 3 }
+}
+```
+Load more while `page < totalPages`. When nothing matches, `items` is `[]` and `total` is `0`.
+
+Errors: `400` with `details` per field, e.g. `{"minRate": ["minRate cannot be greater than maxRate"]}` or `{"categoryId": ["Invalid category id"]}`.
+
+### B3. One provider: `GET /providers/:id`
+
+`:id` is the `id` from a B1/B2 item. Response **200**: one public profile.
+
+Errors: `400` "Invalid provider id" (not a UUID) · `404` "Provider not found" (no such provider, or the provider is hidden).
+
+---
+
 ### U2. Switch mode — `PATCH /users/me/active-mode`
 
 ```json
@@ -452,12 +526,67 @@ class ProviderProfile {
         yearsOfExperience: j['yearsOfExperience'], hourlyRate: j['hourlyRate'],
         serviceCoverage: ServiceCoverage.values.byName(j['serviceCoverage']),
         verificationStatus: VerificationStatus.values.byName(j['verificationStatus']),
-        skills: List<String>.from(j['skills'] ?? const []),
+        // skills arrive as objects {id, name}
+        skills: (j['skills'] as List? ?? const []).map((s) => s['name'] as String).toList(),
         categories: (j['categories'] as List).map((c) => ServiceCategory.fromJson(c)).toList(),
         serviceTypes: (j['serviceTypes'] as List? ?? const [])
             .map((t) => ServiceTypeTag.fromJson(t)).toList(),
         createdAt: DateTime.parse(j['createdAt']),
         updatedAt: DateTime.parse(j['updatedAt']),
+      );
+}
+
+/// B1–B3: a provider as customers see it.
+class PublicProvider {
+  final String id, providerName, bio, location;
+  final String? businessName, specialization;
+  final int yearsOfExperience, hourlyRate;
+  final ServiceCoverage serviceCoverage;
+  final bool isVerified;
+  final List<String> skills;
+  final List<ServiceCategory> categories;
+  final List<ServiceTypeTag> serviceTypes;
+
+  PublicProvider({
+    required this.id, required this.providerName, required this.bio,
+    required this.location, required this.yearsOfExperience,
+    required this.hourlyRate, required this.serviceCoverage,
+    required this.isVerified, required this.skills,
+    required this.categories, required this.serviceTypes,
+    this.businessName, this.specialization,
+  });
+
+  /// Title for cards: the business name if set, otherwise the person's name.
+  String get displayName =>
+      (businessName?.isNotEmpty ?? false) ? businessName! : providerName;
+
+  factory PublicProvider.fromJson(Map<String, dynamic> j) => PublicProvider(
+        id: j['id'], providerName: j['providerName'], bio: j['bio'],
+        location: j['location'],
+        businessName: j['businessName'], specialization: j['specialization'],
+        yearsOfExperience: j['yearsOfExperience'], hourlyRate: j['hourlyRate'],
+        serviceCoverage: ServiceCoverage.values.byName(j['serviceCoverage']),
+        isVerified: j['isVerified'] == true,
+        skills: (j['skills'] as List? ?? const [])
+            .map((s) => s['name'] as String).toList(),
+        categories: (j['categories'] as List? ?? const [])
+            .map((c) => ServiceCategory.fromJson(c)).toList(),
+        serviceTypes: (j['serviceTypes'] as List? ?? const [])
+            .map((t) => ServiceTypeTag.fromJson(t)).toList(),
+      );
+}
+
+class ProviderPage {
+  final List<PublicProvider> items;
+  final int page, totalPages, total;
+  ProviderPage({required this.items, required this.page,
+      required this.totalPages, required this.total});
+  bool get hasMore => page < totalPages;
+  factory ProviderPage.fromJson(Map<String, dynamic> j) => ProviderPage(
+        items: (j['items'] as List).map((p) => PublicProvider.fromJson(p)).toList(),
+        page: j['pagination']['page'],
+        totalPages: j['pagination']['totalPages'],
+        total: j['pagination']['total'],
       );
 }
 ```
@@ -556,6 +685,40 @@ class ProviderApi {
       ProviderProfile.fromJson(await client.call<Map<String, dynamic>>(
           () => _dio.patch('/providers/me', data: changes)));
 
+  /// B1 – random providers for the home screen.
+  Future<List<PublicProvider>> randomProviders({int limit = 10}) async {
+    final list = await client.call<List<dynamic>>(
+        () => _dio.get('/providers/random', queryParameters: {'limit': limit}));
+    return list.map((p) => PublicProvider.fromJson(p)).toList();
+  }
+
+  /// B2 – browse with filters. Leave a filter null to skip it.
+  Future<ProviderPage> searchProviders({
+    String? location,
+    String? categoryId,
+    int? minRate,
+    int? maxRate,
+    int page = 1,
+    int limit = 20,
+  }) async {
+    final data = await client.call<Map<String, dynamic>>(() => _dio.get(
+          '/providers',
+          queryParameters: {
+            if (location != null && location.trim().isNotEmpty) 'location': location.trim(),
+            if (categoryId != null) 'categoryId': categoryId,
+            if (minRate != null) 'minRate': minRate,
+            if (maxRate != null) 'maxRate': maxRate,
+            'page': page,
+            'limit': limit,
+          },
+        ));
+    return ProviderPage.fromJson(data);
+  }
+
+  /// B3 – one provider. Throws ApiException(404) if not found or hidden.
+  Future<PublicProvider> provider(String id) async => PublicProvider.fromJson(
+      await client.call<Map<String, dynamic>>(() => _dio.get('/providers/$id')));
+
   /// U2 – switch mode. Returns the raw user map (parse with your AppUser model).
   Future<Map<String, dynamic>> setActiveMode(String mode /* CUSTOMER | PROVIDER */) =>
       client.call<Map<String, dynamic>>(
@@ -650,6 +813,6 @@ String? vServiceTypes(Set s) => s.isEmpty || s.length > 15 ? 'Pick 1–15 servic
 
 - **Work samples / portfolio:** the database table exists, but there are no endpoints for it yet.
 - **Viewing NIC images:** the images are stored privately and no endpoint serves them.
-- **Verification approval:** there is no admin API yet, so `verificationStatus` stays `PENDING`.
-- **Public provider listing/search for customers:** not built yet.
+- **Verification approval:** there is no admin API yet, so `verificationStatus` stays `PENDING` (and `isVerified` stays `false` in B1–B3).
+- **Smart matching for a job** (ranked, with reasons): not built yet. B2 is a plain filter, not a recommendation.
 - **Refresh token:** tokens expire after 15 minutes, and the user has to log in again.

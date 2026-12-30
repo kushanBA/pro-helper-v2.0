@@ -7,6 +7,7 @@ How the Flutter app talks to the `prohelper-server` backend for the features bui
 3. Service categories
 4. Become a service provider (NIC upload) with AI profile suggestions
 5. View and edit the provider profile
+6. Customers browsing providers: random on the home screen, filtered browse, one provider's profile
 
 Everything in this file comes from the server source code (`src/modules/**`). If the server changes, update this file too.
 
@@ -61,10 +62,10 @@ Every response uses one of two shapes.
 |---|---|
 | 200 | OK |
 | 201 | Created (register, become a provider) |
-| 400 | Validation failed, malformed JSON, invalid categories, missing or invalid image |
+| 400 | Validation failed (body, query string or path id), malformed JSON, invalid categories, missing or invalid image |
 | 401 | Missing, invalid or expired token; wrong email or password; account deleted |
 | 403 | Account suspended; switching to provider mode without a provider profile |
-| 404 | Provider profile not found |
+| 404 | Provider profile not found (`/providers/me`); provider not found or hidden (`/providers/:id`) |
 | 409 | Email already registered; provider profile already exists |
 | 413 | Image larger than 5 MB, or request body too large |
 | 429 | Rate limit hit (see each endpoint) |
@@ -102,6 +103,9 @@ Dates are ISO-8601 UTC strings, e.g. `"2026-11-15T09:03:00.000Z"`. IDs are UUID 
 | P2 | POST | `/providers/me` | ✅ | **multipart** |
 | P3 | GET | `/providers/me` | ✅ | – |
 | P4 | PATCH | `/providers/me` | ✅ | JSON |
+| B1 | GET | `/providers/random` | ✅ | – (query) |
+| B2 | GET | `/providers` | ✅ | – (query) |
+| B3 | GET | `/providers/:id` | ✅ | – |
 
 ---
 
@@ -371,6 +375,54 @@ Errors: `400` "Provide at least one field to update" / validation / invalid cate
 
 ---
 
+## 6a. Browse providers (customer side)
+
+These three endpoints return a **public profile**: no NIC data, `userId`, email or mobile number. Full field list: `API_PROVIDER_FLUTTER.md` B1–B3. Screen code (home row, browse with filters, detail): `PROVIDER_BROWSING_FLUTTER.md`.
+
+```json
+{
+  "id": "3895e121-…", "providerName": "Kushan Bandara", "businessName": "Kushan Plumbing",
+  "bio": "…", "specialization": "Residential Plumber", "yearsOfExperience": 5,
+  "hourlyRate": 2000, "location": "Colombo", "serviceCoverage": "NEARBY", "isVerified": true,
+  "categories": [{ "id": "…", "name": "Plumbing", "slug": "plumbing" }],
+  "serviceTypes": [{ "id": "…", "name": "Pipe repair", "slug": "pipe_repair" }],
+  "skills": [{ "id": "…", "name": "Leak detection" }]
+}
+```
+
+- Lists (B1, B2) never include the logged-in user's own provider profile. B3 does, so a provider can preview themselves.
+- Pending (unverified) providers are listed, because admin approval is not built yet. Use `isVerified` for a badge. Rejected providers and suspended accounts are never returned.
+
+### B1. Random providers — `GET /providers/random`
+
+Query: `limit` (int 1–20, default 10). Response **200**: an array of public profiles in random order (`[]` when there are none). A new random set comes back on every call.
+
+### B2. Browse with filters — `GET /providers`
+
+| Query | Rules |
+|---|---|
+| `location` | optional, 1–100 characters, case-insensitive partial match (`colombo` finds "Colombo 05") |
+| `categoryId` | optional UUID from C1 |
+| `minRate` / `maxRate` | optional int 0–1,000,000, `minRate` ≤ `maxRate` |
+| `page` | int ≥ 1, default 1 |
+| `limit` | int 1–50, default 20 |
+
+Filters combine with AND. Empty values (`?location=`) are ignored.
+
+Response **200**:
+```json
+{ "items": [ /* public profiles, newest first */ ],
+  "pagination": { "page": 1, "limit": 20, "total": 42, "totalPages": 3 } }
+```
+
+Errors: `400` with `details`, e.g. `{"minRate": ["minRate cannot be greater than maxRate"]}`.
+
+### B3. One provider — `GET /providers/:id`
+
+Response **200**: one public profile. Errors: `400` "Invalid provider id" (not a UUID) · `404` "Provider not found".
+
+---
+
 ## 7. App flows
 
 ### Startup
@@ -396,6 +448,18 @@ token in secure storage?
 ### Mode switch toggle
 - Show the "Switch to provider" option only when `isProvider == true`. Otherwise show "Become a service provider".
 - `PATCH /users/me/active-mode`, then route to the matching home screen.
+
+### Customer finds a provider
+```
+Customer home
+ ├─ GET /providers/random?limit=10   → "Providers for you" row (pull-to-refresh reloads)
+ ├─ "See all" → Browse screen
+ │     GET /service-categories        → category filter options
+ │     GET /providers?location=…&categoryId=…&minRate=…&maxRate=…&page=1
+ │     scroll to the end → same query with page=2, 3… while page < totalPages
+ └─ tap a card (home or browse) → GET /providers/:id → Provider detail
+```
+Details and widget code: `PROVIDER_BROWSING_FLUTTER.md`.
 
 ---
 
@@ -565,7 +629,8 @@ class ProviderProfile {
         serviceCoverage: j['serviceCoverage'],
         verificationStatus: j['verificationStatus'],
         yearsOfExperience: j['yearsOfExperience'], hourlyRate: j['hourlyRate'],
-        skills: List<String>.from(j['skills'] ?? const []),
+        // skills arrive as objects {id, name}
+        skills: (j['skills'] as List? ?? const []).map((s) => s['name'] as String).toList(),
         categories: (j['categories'] as List).map((c) => ServiceCategory.fromJson(c)).toList(),
         createdAt: DateTime.parse(j['createdAt']), updatedAt: DateTime.parse(j['updatedAt']),
         businessName: j['businessName'], specialization: j['specialization'],
@@ -667,6 +732,32 @@ class ProHelperApi {
       ProviderProfile.fromJson(await client.call<Map<String, dynamic>>(
           () => _dio.patch('/providers/me', data: changes)));
 
+  // ---------- Browse providers (customer side) ----------
+  // PublicProvider / ProviderPage models: PROVIDER_BROWSING_FLUTTER.md §3.
+  Future<List<PublicProvider>> randomProviders({int limit = 10}) async {
+    final list = await client.call<List<dynamic>>(
+        () => _dio.get('/providers/random', queryParameters: {'limit': limit}));
+    return list.map((p) => PublicProvider.fromJson(p)).toList();
+  }
+
+  Future<ProviderPage> searchProviders({
+    String? location, String? categoryId, int? minRate, int? maxRate,
+    int page = 1, int limit = 20,
+  }) async {
+    final data = await client.call<Map<String, dynamic>>(() => _dio.get('/providers', queryParameters: {
+          if (location != null && location.trim().isNotEmpty) 'location': location.trim(),
+          if (categoryId != null) 'categoryId': categoryId,
+          if (minRate != null) 'minRate': minRate,
+          if (maxRate != null) 'maxRate': maxRate,
+          'page': page,
+          'limit': limit,
+        }));
+    return ProviderPage.fromJson(data);
+  }
+
+  Future<PublicProvider> provider(String id) async => PublicProvider.fromJson(
+      await client.call<Map<String, dynamic>>(() => _dio.get('/providers/$id')));
+
   Future<MultipartFile> _image(XFile file) async {
     final ext = file.name.split('.').last.toLowerCase();
     final subtype = switch (ext) { 'png' => 'png', 'webp' => 'webp', _ => 'jpeg' };
@@ -714,6 +805,7 @@ String? vLocation(String v) => v.trim().length < 2 || v.trim().length > 100 ? 'E
 - **No refresh token.** The access token expires after 15 minutes, and the user has to log in again.
 - **AI `specialization` and `skills` are not saved.** They are suggestions only (see P1).
 - **Uploaded images are not served.** The server stores NIC images privately and has no endpoint to download them. No work-sample or portfolio endpoints exist yet.
-- **`verificationStatus` stays `PENDING`.** The admin approval API is not built yet.
+- **`verificationStatus` stays `PENDING`.** The admin approval API is not built yet, so B1–B3 also list pending providers (with `isVerified: false`).
+- **Browse is a plain filter.** No ranking, ratings, distance search or "request a quote" yet.
 - **No logout endpoint.** Logging out means deleting the token on the device.
 - **No CORS configuration.** This does not affect the mobile app, but Flutter **web** builds will be blocked.

@@ -1,16 +1,26 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { requireAuth } from "../../common/middleware/auth.middleware.ts";
-import { validateBody } from "../../common/middleware/validate.middleware.ts";
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+} from "../../common/middleware/validate.middleware.ts";
 import { imageUpload } from "../../common/middleware/upload.middleware.ts";
 import {
   createProviderProfileSchema,
+  providerIdParamsSchema,
+  randomProvidersQuerySchema,
+  searchProvidersQuerySchema,
   suggestionRequestSchema,
   updateProviderProfileSchema,
 } from "./provider.schema.ts";
 import {
   createMyProfile,
   getMyProfile,
+  getProviderById,
+  getRandomProviders,
+  searchProviders,
   suggestProfile,
   updateMyProfile,
 } from "./provider.controller.ts";
@@ -48,5 +58,18 @@ router.post(
 router.get("/me", getMyProfile);
 
 router.patch("/me", validateBody(updateProviderProfileSchema), updateMyProfile);
+
+// ---- Customer-facing (public) profiles ----
+// Order matters: the fixed paths (/me, /random) must come before /:id,
+// otherwise Express would treat "random" as a provider id.
+
+// Home screen: random providers.
+router.get("/random", validateQuery(randomProvidersQuerySchema), getRandomProviders);
+
+// Browse with filters: ?location=&categoryId=&minRate=&maxRate=&page=&limit=
+router.get("/", validateQuery(searchProvidersQuerySchema), searchProviders);
+
+// One provider's public profile.
+router.get("/:id", validateParams(providerIdParamsSchema), getProviderById);
 
 export default router;

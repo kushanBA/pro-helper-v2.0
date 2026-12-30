@@ -13,12 +13,16 @@ import { getActiveUser } from "../users/user.service.ts";
 import {
   createProfileForUser,
   findProfileByUserId,
+  findPublicProfileById,
+  findPublicProfiles,
+  findRandomPublicProfiles,
   getProviderCategoryIds,
   updateProfileByUserId,
 } from "./provider.repository.ts";
 import { geminiSuggestionSchema } from "./provider.schema.ts";
 import type {
   CreateProviderProfileInput,
+  SearchProvidersQuery,
   SuggestionRequestInput,
   UpdateProviderProfileInput,
 } from "./provider.schema.ts";
@@ -307,4 +311,55 @@ export async function updateMyProfile(userId: string, input: UpdateProviderProfi
     }
     throw err;
   }
+}
+
+// ---- Customer-facing (public) profiles ----
+
+type PublicProfileRecord = NonNullable<Awaited<ReturnType<typeof findPublicProfileById>>>;
+
+// Same flattening as toProfileResponse, plus: the provider's name from User,
+// and a simple verified flag instead of the raw verification status.
+function toPublicProfileResponse(profile: PublicProfileRecord) {
+  const { user, verificationStatus, categories, serviceTypes, skills, ...fields } = profile;
+  return {
+    ...fields,
+    providerName: user.name,
+    isVerified: verificationStatus === "APPROVED",
+    categories: categories.map((entry) => entry.category),
+    serviceTypes: serviceTypes.map((entry) => entry.serviceType),
+    skills: skills.slice(0, MAX_DISPLAYED_SKILLS).map((entry) => entry.skill),
+  };
+}
+
+// Home screen: a random selection of providers (never the viewer's own profile).
+export async function getRandomProfiles(viewerId: string, limit: number) {
+  await getActiveUser(viewerId);
+  const profiles = await findRandomPublicProfiles(limit, viewerId);
+  return profiles.map(toPublicProfileResponse);
+}
+
+// One provider's profile, as a customer sees it. Hidden profiles (rejected,
+// suspended account) return 404 so their existence isn't revealed.
+export async function getPublicProfile(viewerId: string, profileId: string) {
+  await getActiveUser(viewerId);
+  const profile = await findPublicProfileById(profileId);
+  if (!profile) {
+    throw new AppError(404, "Provider not found");
+  }
+  return toPublicProfileResponse(profile);
+}
+
+// Filter by location / category / hourly rate, paginated.
+export async function searchProfiles(viewerId: string, query: SearchProvidersQuery) {
+  await getActiveUser(viewerId);
+  const { total, profiles } = await findPublicProfiles(query, viewerId);
+  return {
+    items: profiles.map(toPublicProfileResponse),
+    pagination: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
+    },
+  };
 }
